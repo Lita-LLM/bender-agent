@@ -170,7 +170,7 @@ class Search:
                         await ctx.check("secret.use", key_name, f"использовать ключ поиска {name}", detail={"search_key": name, "host": host} if bound else {})
                     except Denied as exc:
                         if not bound and host:
-                            exc.data["hint"] = (f"Ключ «{key_name}» не привязан к хосту {host}, поэтому после чужого текста без хозяина он не используется. "
+                            exc.data["hint"] = (f"Ключ «{key_name}» не привязан к хосту {host}, поэтому без хозяина поиск его не использует. "
                                                 f"Хозяину: «Настройки → Сейф» → «Привязать к {host}» (значение ключа не меняется).")
                         raise
                     credential, _ = app.guard.expand_secrets("{{secret:" + key_name + "}}", host=host_of(endpoint), tool="web_search", session_id=ctx.session_id)

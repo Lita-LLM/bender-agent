@@ -125,7 +125,7 @@ class Tasks:
                 client=await self.manager.connect(server,ctx)
                 if client.version!=NEW or EXTENSION not in client.capabilities.get('extensions',{}):raise failed('Нужна версия 2026 с расширением Tasks; старые Tasks 2025 имеют другой протокол.')
                 found={item.get('name'):item for item in await client.tools()}
-                self.manager.observed[sid]=found;self.manager._observed_connections[sid]=entry['connection'];self.manager.register()
+                self.manager.observe(sid,found,entry['connection'])
                 self.bound(entry,ctx)
                 if action=='cancel':
                     await client.request('tasks/cancel',{'taskId':entry['taskId']},task_support=True)

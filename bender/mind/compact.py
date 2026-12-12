@@ -204,16 +204,36 @@ def note(w: Window) -> str | None:
     return "\n\n".join(parts) or None
 
 
-def plan(rows: list[dict], sizes: list[int], budget: int, *, force: bool = False, during_turn: bool = False) -> int | None:
+def cc_meta(meta) -> dict:
+    """Метки сессий Claude Code (ключи cc:<провайдер>) из метаданных разговора."""
+    return {k: v for k, v in (meta or {}).items() if str(k).startswith("cc:") and isinstance(v, dict)}
+
+
+def cc_tokens(sess) -> int:
+    """Сколько контекста держит сессия Claude Code сверх базы: результаты тулов Бендера в базу не попадают
+    (там только строка «⚙ тул: итог»), поэтому их объём Бендер копит сам в метке сессии (символы / 3)."""
+    return sum(int(v.get("chars") or 0) for v in cc_meta((sess or {}).get("meta")).values()) // 3
+
+
+def cc_reset(sess) -> dict:
+    """Сбросить сессии Claude Code: следующий ход начнётся новой сессией, и пересказ уйдёт в её начало."""
+    return {k: {} for k in cc_meta((sess or {}).get("meta"))}
+
+
+def plan(rows: list[dict], sizes: list[int], budget: int, *, force: bool = False, during_turn: bool = False, extra: int = 0) -> int | None:
     """Где поставить новую границу: индекс первого сообщения, которое останется. None — сжимать нечего.
     force — хозяин сам попросил сжать («Сжать сейчас», /compact): не ждать 85% и сжать даже короткий разговор,
-    оставив последнюю четверть хвоста (но не больше половины бюджета) — обычно последний вопрос и ответ."""
-    total = sum(sizes)
-    if (total <= budget * TRIGGER and not force) or len(rows) < MIN_MESSAGES:
+    оставив последнюю четверть хвоста (но не больше половины бюджета) — обычно последний вопрос и ответ.
+    extra — токены, которые держит сессия Claude Code сверх базы (результаты тулов): входят в порог, но не в хвост."""
+    db_total = sum(sizes)
+    if (db_total + extra <= budget * TRIGGER and not force) or len(rows) < MIN_MESSAGES:
         return None
     keep, acc = int(budget * KEEP), 0
     if force:
-        keep = min(keep, max(1, total // 4))
+        keep = min(keep, max(1, db_total // 4))
+    elif extra:
+        # хвост не длиннее половины базы: иначе при большом extra и короткой базе граница не находится
+        keep = min(keep, max(1, db_total // 2))
     j = len(rows)
     while j > 0 and acc < keep:
         j -= 1
@@ -269,7 +289,7 @@ async def _compact(agent_ctx, sid: str, budget: int, *, force: bool = False, dur
     upto = boundary(st)
     rows = tail(agent_ctx, sid, upto, limit=2000)
     sizes = [message_tokens(_shape(r)) for r in rows]
-    k = plan(rows, sizes, budget, force=force, during_turn=during_turn)
+    k = plan(rows, sizes, budget, force=force, during_turn=during_turn, extra=cc_tokens(sess))
     if k is None:
         return None
     part = rows[:k]
@@ -300,7 +320,8 @@ async def _compact(agent_ctx, sid: str, budget: int, *, force: bool = False, dur
         new.update(page=st["page"], reason=st.get("reason", ""))  # метка «новой страницы» переживает сжатие (A31)
     if {k: state(agent_ctx, sid).get(k) for k in ("upto", "ts", "page")} != {k: st.get(k) for k in ("upto", "ts", "page")}:
         return None  # пока шёл пересказ, хозяин начал новую страницу или сбросил пересказ: его выбор не затираем (A30)
-    agent_ctx.store.update_session(sid, meta={"compact": new})
+    # пересказ попадает в модель только через новую сессию Claude Code: старую (с полной историей) сбрасываем
+    agent_ctx.store.update_session(sid, meta={"compact": new, **cc_reset(sess)})
     diary = str(data.get("diary") or "").strip()
     if diary:
         selfdir.append_diary(agent_ctx.dirs.diary, f"(разговор) {diary}", tainted=new['tainted'])  # охота 16.11
@@ -359,5 +380,6 @@ def page_due(agent_ctx, sid: str, now: float | None = None) -> str | None:
 
 
 def reset(agent_ctx, sid: str) -> None:
-    """Забыть пересказ (сообщения остаются): следующий запрос снова пойдёт старым окном."""
-    agent_ctx.store.update_session(sid, meta={"compact": {}})
+    """Забыть пересказ (сообщения остаются): следующий запрос снова пойдёт старым окном, а сессия Claude Code начнётся заново."""
+    sess = agent_ctx.store.session(sid)
+    agent_ctx.store.update_session(sid, meta={"compact": {}, **cc_reset(sess)})

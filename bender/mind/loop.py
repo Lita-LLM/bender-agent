@@ -36,6 +36,22 @@ from . import steer
 TRUSTED_ACTORS = ("owner", "schedule", "team", "mail")  # team — задача от самого агента, mail — строка, собранная кодом из безвредных полей (заражение — явно)
 
 
+def denied_text(where: str, denied: list, total: int, scrub=lambda text: text) -> str:
+    """Строка хозяину о том, что не сделал ход без хозяина: что отказано, что уже не вышло и как исправить.
+    «Как исправить» — подсказка Предохранителя (например, ключ поиска не привязан к хосту): без неё хозяин видит
+    только «читал недоверенное» и не знает, что нажать."""
+    def item(d: dict) -> str:
+        out = '• ' + d['tool'] + ': ' + d['reason']
+        if d.get('failures'):
+            out += '\n  До отказа: ' + '; '.join(str(f) for f in d['failures'])[:300]
+        if d.get('hint'):
+            out += '\n  Как исправить: ' + str(d['hint'])
+        return scrub(out)
+    lines = '\n'.join(item(d) for d in denied) + (f'\n… и ещё {total - len(denied)}' if total > len(denied) else '')
+    return (f'⚠️ Ход без хозяина ({where}): Предохранитель не дал сделать —\n{lines}\n'
+            'Эта часть не выполнена. Повтори в разговоре со мной или разреши правилом хозяина.')
+
+
 @dataclass
 class Turn:
     session_id: str
@@ -490,9 +506,7 @@ class Mind:
     async def _report_denied(self, turn: Turn, denied: list, total: int) -> None:
         from .notices import home
         where = 'разбор нагрузки узла' if turn.channel == 'node' else {'heart': 'по расписанию', 'schedule': 'по расписанию', 'hook': 'по вебхуку', 'mail': 'по письму'}.get(turn.actor, turn.channel)
-        lines = '\n'.join('• ' + d['tool'] + ': ' + d['reason'] for d in denied) + (f'\n… и ещё {total - len(denied)}' if total > len(denied) else '')
-        text = (f'⚠️ Ход без хозяина ({where}): Предохранитель не дал сделать —\n{lines}\n'
-                'Эта часть не выполнена. Повтори в разговоре со мной или разреши правилом хозяина.')
+        text = denied_text(where, denied, total, self.app.guard.scrub)
         try:await home(self.app, text, 'denied')
         except Exception as error:  # noqa: BLE001 — уведомление не должно ронять фон
             self.app.journal.write('turn', 'Не удалось сообщить хозяину об отказах', data={'error': type(error).__name__})

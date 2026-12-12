@@ -24,6 +24,8 @@ function Banner {
 function Fail($what, $hint) {
     $py = "не найден"
     if ($script:Python) { try { $py = (& $script:Python --version 2>&1) -join " " } catch {} }
+    $tried = "  (ничего не проверялось)"
+    if ($script:PythonTried.Count -gt 0) { $tried = ($script:PythonTried | ForEach-Object { "  $_" }) -join "`n" }
     $os = (Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue)
     $tail = ""
     if (Test-Path $Log) { $tail = (Get-Content $Log -Tail 60 -ErrorAction SilentlyContinue) -join "`n" }
@@ -35,6 +37,8 @@ function Fail($what, $hint) {
 Система: $($os.Caption) $($os.Version) $($env:PROCESSOR_ARCHITECTURE)
 PowerShell: $($PSVersionTable.PSVersion)
 Python: $py
+Что проверено при поиске Python:
+$tried
 Папка: $Here
 
 --- последние строки лога ($Log) ---
@@ -91,24 +95,82 @@ function Step($title, [string]$exe, [string[]]$arguments) {
     return $false
 }
 
-function Find-Python {
-    $candidates = @(
-        @("py", "-3.14"), @("py", "-3.13"), @("py", "-3.12"), @("py", "-3.11"), @("py", "-3.10"), @("py", "-3"),
-        @("python"), @("python3")
-    )
-    foreach ($c in $candidates) {
-        $cmd = Get-Command $c[0] -ErrorAction SilentlyContinue
-        if (-not $cmd) { continue }
-        # «python» из Microsoft Store — заглушка, которая открывает магазин; её отличаем по пути.
-        if ($cmd.Source -like "*WindowsApps*") { continue }
-        try {
-            $a = @()
-            if ($c.Length -gt 1) { $a += $c[1..($c.Length - 1)] }
-            $a += @("-c", "import sys; print(sys.executable); sys.exit(0 if sys.version_info >= (3, 10) else 1)")
-            $exe = & $c[0] $a 2>$null
-            if ($LASTEXITCODE -eq 0 -and $exe) { return $exe.Trim() }
-        } catch {}
+# Python ищем по всем местам, а не по первому совпадению в PATH: лаунчер py, каждый python и python3 из PATH,
+# обычные папки установки python.org. Заглушки Microsoft Store (папка WindowsApps) проверяем последними:
+# без установки они только открывают магазин, а с установленным из магазина Python — рабочие.
+# Что пробовали, записываем: это попадёт в отчёт об ошибке.
+function Get-PythonCandidates {
+    $all = New-Object System.Collections.ArrayList
+    $seen = @{}
+    function Add-Candidate([string]$label, [string]$exe, [string[]]$prefix, [bool]$store) {
+        if (-not $exe) { return }
+        $key = $exe.ToLowerInvariant()
+        if ($seen.ContainsKey($key)) { return }
+        $seen[$key] = $true
+        [void]$all.Add([pscustomobject]@{ Label = $label; Exe = $exe; Prefix = $prefix; Store = $store })
     }
+
+    $launcher = Get-Command py -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($launcher) { Add-Candidate "py -3" $launcher.Source @("-3") $false }
+
+    foreach ($name in @("python", "python3")) {
+        foreach ($cmd in @(Get-Command $name -All -CommandType Application -ErrorAction SilentlyContinue)) {
+            Add-Candidate $cmd.Source $cmd.Source @() ($cmd.Source -like "*WindowsApps*")
+        }
+    }
+
+    $roots = @()
+    if ($env:LOCALAPPDATA) { $roots += (Join-Path $env:LOCALAPPDATA "Programs\Python") }
+    if ($env:ProgramFiles) { $roots += $env:ProgramFiles }
+    foreach ($root in $roots) {
+        if (-not (Test-Path $root)) { continue }
+        foreach ($dir in @(Get-ChildItem -Path $root -Directory -Filter "Python3*" -ErrorAction SilentlyContinue)) {
+            $exe = Join-Path $dir.FullName "python.exe"
+            if (Test-Path $exe) { Add-Candidate $exe $exe @() $false }
+        }
+    }
+
+    return @(@($all | Where-Object { -not $_.Store }) + @($all | Where-Object { $_.Store }))
+}
+
+# Запускает кандидата и проверяет версию. Возвращает путь к Python, если он 3.10 или новее.
+function Test-PythonCandidate($candidate) {
+    $probe = "import sys; print(sys.executable); print(sys.version.split()[0]); sys.exit(0 if sys.version_info >= (3, 10) else 1)"
+    $old = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $out = @(& $candidate.Exe @($candidate.Prefix) "-c" $probe 2>$null)
+        $rc = $LASTEXITCODE
+    } catch {
+        $out = @()
+        $rc = -1
+    } finally {
+        $ErrorActionPreference = $old
+    }
+    if ($out.Count -ge 2) { $version = $out[1].Trim() }
+    if ($rc -eq 0 -and $out.Count -ge 2) {
+        $script:PythonTried += "$($candidate.Label) — Python $version, подходит"
+        # Из магазина берём путь-псевдоним: он не меняется при обновлении Python, а настоящий путь меняется.
+        if ($candidate.Store) { return $candidate.Exe }
+        return $out[0].Trim()
+    }
+    if ($out.Count -ge 2) {
+        $script:PythonTried += "$($candidate.Label) — Python $version, нужен 3.10 или новее"
+    } elseif ($candidate.Store) {
+        $script:PythonTried += "$($candidate.Label) — заглушка Microsoft Store, Python за ней не установлен"
+    } else {
+        $script:PythonTried += "$($candidate.Label) — не запускается"
+    }
+    return $null
+}
+
+function Find-Python {
+    $script:PythonTried = @()
+    foreach ($candidate in @(Get-PythonCandidates)) {
+        $found = Test-PythonCandidate $candidate
+        if ($found) { return $found }
+    }
+    if ($script:PythonTried.Count -eq 0) { $script:PythonTried = @("в PATH и в обычных папках установки Python не нашлось") }
     return $null
 }
 
@@ -121,7 +183,7 @@ if (-not (Test-Path (Join-Path $Here "bender\__main__.py"))) {
 
 $script:Python = Find-Python
 if (-not $script:Python) {
-    Fail "Не найден Python 3.10 или новее" "Установи Python с python.org (при установке отметь «Add python.exe to PATH») или выполни в терминале: winget install Python.Python.3.13 — и запусти install.bat снова."
+    Fail "Не найден Python 3.10 или новее" "Установи Python с python.org (при установке отметь «Add python.exe to PATH») или выполни в терминале: winget install Python.Python.3.13. Потом открой PowerShell заново и запусти install.bat. Что проверялось — в отчёте."
 }
 $py = $script:Python
 Write-Host "  Python: $py" -ForegroundColor DarkGray

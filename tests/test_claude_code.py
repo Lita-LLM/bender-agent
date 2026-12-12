@@ -348,3 +348,48 @@ class ClaudeCodeTest(TempDirCase):
             text, _ = prompt_for(app, env.sid, {})
             self.assertTrue(text.startswith("[Пересказ начала разговора:\nХозяин — Миша.]"))
             self.assertNotIn("СТАРОЕ", text)
+
+    @async_test
+    async def test_compaction_starts_new_claude_code_session_with_summary(self):
+        # пересказ сжатия не доходил до модели: сессия Claude Code продолжалась с полной историей (--resume)
+        from bender.mind import compact
+
+        async with MindEnv(self.tmp) as env:
+            app = env.app
+            self.cc(env, fallback=False)
+            for i in range(4):
+                self.plan(text=f"Ответ {i}.")
+                await app.mind.say(env.sid, f"вопрос {i}")
+            first = [r for r in self.runs() if r.get("prompt")][0]["session"]
+            self.plan(text="Пересказ: хозяин задавал вопросы, ответы даны.")
+            self.assertIn("summary", await compact.manual(app, env.sid, ""))
+            self.plan(text="После сжатия.")
+            await app.mind.say(env.sid, "вопрос после сжатия")
+            last = [r for r in self.runs() if r.get("prompt")][-1]
+            self.assertFalse(last["resume"])  # старую историю Claude Code больше не перечитывает
+            self.assertNotEqual(last["session"], first)
+            self.assertIn("Пересказ: хозяин задавал вопросы", last["prompt"])  # пересказ — в начале новой сессии
+
+    @async_test
+    async def test_tool_results_count_toward_claude_code_context(self):
+        # результат тула Claude Code держит в своём контексте, а в базе Бендера остаётся одна строка «⚙ тул: итог»
+        async with MindEnv(self.tmp) as env:
+            app = env.app
+            p = self.cc(env, fallback=False)
+            env.auto_approve("deny")
+            big = "строка текста " * 300
+            self.plan(tools=[{"name": "write_file", "arguments": {"path": "big.txt", "content": big}},
+                             {"name": "read_file", "arguments": {"path": "big.txt"}}], text="Прочитал.")
+            await app.mind.say(env.sid, "запиши и прочитай")
+            meta = app.store.session(env.sid)["meta"][f"cc:{p['id']}"]
+            self.assertGreaterEqual(int(meta["chars"]), len(big))  # содержимое файла легло в контекст Claude Code
+
+    def test_claude_code_context_counts_toward_compaction_trigger(self):
+        from bender.mind import compact
+
+        rows = [{"role": r} for r in ("user", "assistant") * 3]
+        sizes = [200, 50] * 3  # база 750 токенов: при бюджете 1000 порог 850 не достигнут
+        self.assertIsNone(compact.plan(rows, sizes, 1000))
+        self.assertEqual(compact.plan(rows, sizes, 1000, extra=300), 2)  # контекст Claude Code добавил — пора сжимать
+        self.assertEqual(compact.cc_tokens({"meta": {"cc:p": {"chars": 900}, "compact": {}}}), 300)
+        self.assertEqual(compact.cc_reset({"meta": {"cc:p": {"chars": 900}, "compact": {"upto": "x"}}}), {"cc:p": {}})

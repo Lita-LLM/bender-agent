@@ -24,14 +24,16 @@ const EMPTY = { id: "", name: "", transport: "stdio", program: "", args: "", url
 export function McpScreen() {
   const [state, setState] = useState(null);
   const [error, setError] = useState(null);
+  // Ошибка действия над одним сервером показывается в его карточке, рядом с кнопкой, а не далеко наверху страницы.
+  const [cardError, setCardError] = useState(null);
   const [busy, setBusy] = useState(false);
   const [form, setForm] = useState(null);
   const [importSecrets, setImportSecrets] = useState(false);
   const [importNote, setImportNote] = useState("");
   const [agents, setAgents] = useState([]);
-  const run = async (fn) => {
-    setBusy(true); setError(null);
-    try { setState(await fn()); } catch (e) { setError(e); }
+  const run = async (fn, sid = null) => {
+    setBusy(true); setError(null); setCardError(null);
+    try { setState(await fn()); } catch (e) { if (sid) setCardError({ sid, error: e }); else setError(e); }
     setBusy(false);
   };
   useEffect(() => { run(() => get("/api/mcp")); get("/api/agents").then(value => setAgents(value.agents || []), () => {}); }, []);
@@ -93,8 +95,9 @@ export function McpScreen() {
       ${(s.rejected_tools||[]).map(item=>html`<p class="note amber">Тул ${item.name} исключён: ${item.reason}</p>`)}
       ${state.oauth_enabled&&s.transport!=='stdio'?html`<${McpOAuthPanel} server=${s} enabled=${s.enabled&&state.enabled&&!state.safe} onChanged=${setState}/>`:null}
       ${state.subscriptions_enabled&&s.transport==='http'?html`<${McpSubscription} server=${s} tasks=${state.tasks||[]} status=${state.subscriptions?.[s.id]||{}} onChanged=${setState}/>`:null}
-      <div class="row"><${Button} small busy=${busy} disabled=${!s.enabled || !state.enabled || state.safe} onClick=${() => run(() => post(`/api/mcp/${s.id}/discover`))}>Обнаружить тулы</${Button}>
+      <div class="row"><${Button} small busy=${busy} disabled=${!s.enabled || !state.enabled || state.safe} onClick=${() => run(() => post(`/api/mcp/${s.id}/discover`), s.id)}>Обнаружить тулы</${Button}>
         <${Button} small onClick=${() => edit(s)}>Изменить</${Button}><${Button} small onClick=${() => run(() => del(`/api/mcp/${s.id}`))}>Удалить</${Button}></div>
+      ${cardError?.sid === s.id ? html`<${ErrorBox} error=${cardError.error} onClose=${() => setCardError(null)} />` : null}
       ${s.tools.map((t) => html`<details class="mcp-tool"><summary>${t.name} · <span class=${`badge ${t.approved ? "green" : "amber"}`}>${t.approved ? "одобрено" : "нужно одобрение"}</span></summary>
         <div class="faint">${t.alias}</div><pre class="mono" style="white-space:pre-wrap;overflow-wrap:anywhere">${JSON.stringify(t.definition, null, 2)}</pre>
         ${t.previous && !t.approved ? html`<h4>Ранее одобрено</h4><pre class="mono" style="white-space:pre-wrap;overflow-wrap:anywhere">${JSON.stringify(t.previous, null, 2)}</pre>` : null}</details>`)}
@@ -102,7 +105,7 @@ export function McpScreen() {
       ${s.diagnostics && (s.diagnostics.stderr?.length || s.diagnostics.error) ? html`<details class="mcp-log"><summary>Журнал сервера${s.diagnostics.exit != null ? ` · код выхода ${s.diagnostics.exit}` : ""}${s.diagnostics.error ? " · была ошибка" : ""}</summary>
         ${s.diagnostics.error ? html`<p class="note amber" style="overflow-wrap:anywhere">${s.diagnostics.error}</p>` : null}
         <pre class="mono" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow:auto">${(s.diagnostics.stderr || []).join("\n") || "(пусто)"}</pre></details>` : null}
-      ${s.review && s.tools.some((t) => !t.approved) ? html`<p class="note amber">Просмотри определения: описание тула может содержать чужие инструкции. После одобрения каждый вызов всё равно проверит Предохранитель.</p><${Button} kind="primary" busy=${busy} onClick=${() => run(() => post(`/api/mcp/${s.id}/approve`, { review: s.review }))}>Одобрить просмотренные определения</${Button}>` : null}
+      ${s.review && s.tools.some((t) => !t.approved) ? html`<p class="note amber">Просмотри определения: описание тула может содержать чужие инструкции. После одобрения каждый вызов всё равно проверит Предохранитель.</p><${Button} kind="primary" busy=${busy} onClick=${() => run(() => post(`/api/mcp/${s.id}/approve`, { review: s.review }), s.id)}>Одобрить просмотренные определения</${Button}>` : null}
       ${state.content_enabled?html`<h4>Ресурсы и шаблоны</h4><${Button} small busy=${busy} disabled=${!s.enabled||!state.enabled||state.safe} onClick=${()=>run(()=>post(`/api/mcp/${s.id}/content/discover`))}>Обнаружить ресурсы и шаблоны</${Button}>
         ${(s.content||[]).map(item=>html`<details class="mcp-content"><summary>${({resources:'Ресурс',templates:'Шаблон URI',prompts:'Шаблон текста'})[item.kind]}: ${item.key} · <span class=${`badge ${item.approved?'green':'amber'}`}>${item.approved?'одобрено':'нужно одобрение'}</span></summary>
           <pre class="mono" style="white-space:pre-wrap;overflow-wrap:anywhere">${JSON.stringify(item.definition,null,2)}</pre>

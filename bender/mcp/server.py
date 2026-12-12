@@ -103,6 +103,10 @@ class McpServer:
         ctx = ToolContext(app=agent_ctx, session_id=sid, actor="agent", tainted=turn.tainted, unattended=turn.unattended, turn=turn.state,
                           progress=lambda s, _id=cid: agent_ctx.mind.publish(sid, {"type": "tool_progress", "id": _id, "text": s}))
         r = await agent_ctx.tools.run(name, args if isinstance(args, dict) else {}, ctx)
+        if isinstance(getattr(turn, "state", None), dict):
+            # результат тула Claude Code держит в своём контексте, а в базе Бендера остаётся одна строка — считаем объём
+            images = sum(1 for part in (getattr(r, "model_parts", None) or []) if isinstance(part, dict) and part.get("type") == "image")
+            turn.state["cc_chars"] = int(turn.state.get("cc_chars") or 0) + len(r.content or "") + 4000 * images
         if r.tainted and not turn.tainted:
             turn.tainted = True
         if r.ok and name in ("read_file", "look") and hasattr(turn, "cost"):

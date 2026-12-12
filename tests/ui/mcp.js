@@ -159,6 +159,26 @@ async function main() {
     await page.waitForFunction(() => document.querySelector('[aria-label="Всем агентам test"]').checked);
     await page.getByRole("checkbox", { name: "Включить test" }).click();
     await page.waitForFunction(() => !document.querySelector('[aria-label="Включить test"]').checked);
+    // Сервер, который не запускается: ошибка «Обнаружить тулы» видна в его карточке рядом с кнопкой, а не далеко наверху.
+    await page.getByRole("button", { name: "Добавить сервер", exact: true }).click();
+    await page.fill('[name="mcp-id"]', "bad");
+    await page.fill('[name="mcp-name"]', "Сломанный сервер");
+    await page.fill('[name="mcp-program"]', "python3");
+    await page.fill('[name="mcp-args"]', "-c\nimport sys; sys.exit(3)");
+    await page.fill('[name="mcp-cwd"]', path.resolve(OUT));
+    await page.getByRole("button", { name: "Сохранить", exact: true }).click();
+    const bad = page.locator('[data-server="bad"]');
+    await bad.waitFor();
+    await page.getByRole("checkbox", { name: "Включить bad" }).click();
+    await page.waitForFunction(() => document.querySelector('[aria-label="Включить bad"]').checked);
+    await bad.getByRole("button", { name: "Обнаружить тулы", exact: true }).click();
+    await bad.locator(".error-box").waitFor();
+    const badError = await bad.locator(".error-box").innerText();
+    if (!badError.includes("закрыл ответ")) throw Error("Ошибка обнаружения не показана в карточке сервера: " + badError);
+    // Ответ 400 на неудачное обнаружение ожидаем: браузер записывает его в консоль, это не сбой страницы.
+    for (let index = errors.length - 1; index >= 0; index--) if (errors[index].includes("status of 400")) errors.splice(index, 1);
+    await bad.getByRole("button", { name: "Удалить", exact: true }).click();
+    await bad.waitFor({ state: "detached" });
     if (errors.length) throw Error(errors.join("\n"));
     console.log("MCP: подключение, одобрение, Предохранитель, вызов и карантин изменений — OK");
   } finally {

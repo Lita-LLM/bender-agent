@@ -597,17 +597,30 @@ class Manager:
                     found[name] = definition
                 if self.signature(self.get(sid)) != signature or not self.active(self.get(sid)):
                     raise HumanError("mcp_changed", "Подключение изменилось во время обнаружения", "Обнови список ещё раз.")
-                self.observed[sid] = found
-                self._observed_connections[sid] = signature
-                self.register()
+                self.observe(sid, found, signature)
                 return self.public()
             except BaseException as exc:
-                self.observed[sid] = {}
-                self._observed_connections.pop(sid, None)
+                self.forget_observed(sid)
                 self.note_error(sid, exc)
                 await self.disconnect(sid)
                 self.register()
                 raise
+
+    def observe(self, sid, found, signature):
+        """Запомнить увиденные определения только для подключения, которое ещё действует.
+        Список от прежней конфигурации не должен стать «просмотренным» для новой: иначе откроется одобрение, которого хозяин не видел."""
+        if self.signature(self.get(sid)) != signature:
+            return False
+        self.observed[sid] = found
+        self._observed_connections[sid] = signature
+        self.register()
+        return True
+
+    def forget_observed(self, sid):
+        """Определения нужно обнаружить заново: тулы выключены, одобрение не предлагается, пока хозяин не нажмёт «Обнаружить тулы»."""
+        self.observed[sid] = {}
+        self._observed_connections.pop(sid, None)
+        self.register()
 
     def approve(self, sid, expected):
         server, found = self.get(sid), self.observed.get(sid)
@@ -666,9 +679,7 @@ class Manager:
                 # Заново проверяем определения перед каждым выполнением; замеченные изменения не запускаем.
                 definitions = await client.tools()
                 found = {t.get("name"): t for t in definitions if isinstance(t.get("name"), str)}
-                self.observed[sid] = found
-                self._observed_connections[sid] = signature
-                self.register()
+                self.observe(sid, found, signature)
                 if self.signature(self.get(sid)) != signature or self.definition(sid,name)!=approved:
                     self.app.host.bus.publish({"type": "mcp_changed", "agent_id": "*", "server": sid})
                     raise HumanError("mcp_changed", "Сервер изменил определение MCP-тула или подключение", "Тул выключен до нового одобрения: хозяин видит кнопку «Одобрить» в разделе «MCP».")

@@ -124,7 +124,7 @@ class Subscriptions:
         if field:
             if ack.get(field) is not True:raise failed('Неожиданное изменение каталога.')
             if field=='toolsListChanged':
-                self.manager.observed[sid]={};self.manager._observed_connections[sid]=signature;self.manager.register()
+                self.manager.forget_observed(sid)
             else:
                 catalog=self.manager.catalog
                 found=catalog.observed.get(sid) if catalog.connections.get(sid)==signature else copy.deepcopy(self.manager.trust(sid).get('content',{}))

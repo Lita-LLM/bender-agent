@@ -33,3 +33,33 @@ class UnattendedDeniedTest(TempDirCase):
             await app.mind.idle(5)
             self.assertNotIn('denied', result)
             self.assertEqual(seen, [])
+
+
+class DeniedTextTest(TempDirCase):
+    def test_notice_shows_what_failed_before_and_how_to_fix(self):
+        from bender.mind.loop import denied_text
+        text = denied_text('по расписанию', [{
+            'tool': 'web_search', 'rule': 'unattended',
+            'reason': 'В этом ходе агент читал недоверенное. — но спросить некого.',
+            'failures': ['duckduckgo: капча'],
+            'hint': 'Ключ «search:tavily» не привязан к хосту api.tavily.com. Хозяину: «Настройки → Сейф» → «Привязать к api.tavily.com».',
+        }], 1)
+        self.assertIn('• web_search: В этом ходе агент читал недоверенное', text)
+        self.assertIn('До отказа: duckduckgo: капча', text)
+        self.assertIn('Как исправить: Ключ «search:tavily» не привязан к хосту api.tavily.com', text)
+        self.assertIn('Привязать к api.tavily.com', text)
+        self.assertIn('не выполнена', text)
+
+    def test_without_hint_text_is_as_before_and_scrub_covers_every_line(self):
+        from bender.mind.loop import denied_text
+        text = denied_text('по расписанию', [
+            {'tool': 'write_file', 'reason': 'Нельзя. sensitive-search-key'},
+            {'tool': 'web_search', 'reason': 'отказ', 'hint': 'ключ sensitive-search-key'},
+        ], 3, scrub=lambda t: t.replace('sensitive-search-key', '***'))
+        self.assertIn('• write_file: Нельзя. ***', text)
+        self.assertIn('Как исправить: ключ ***', text)
+        self.assertIn('… и ещё 1', text)
+        self.assertNotIn('sensitive-search-key', text)
+        plain = denied_text('по расписанию', [{'tool': 'write_file', 'reason': 'Нельзя.'}], 1)
+        self.assertNotIn('Как исправить', plain)
+        self.assertNotIn('До отказа', plain)

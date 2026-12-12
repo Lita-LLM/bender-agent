@@ -182,6 +182,67 @@ class McpClientTest(TempDirCase):
             await self.app.close()
 
     @async_test
+    async def test_failed_discovery_disables_tools_and_shows_error_then_recovers(self):
+        try:
+            review = await self.attach()
+            self.app.mcp.approve("local", review)
+            alias = tool_name("local", "echo")
+            self.assertTrue(self.app.tools.enabled(alias))
+            good = self.app.mcp.get("local")["command"]
+            # Сервер после изменения не запускается: обнаружение падает, одобрение не предлагается, тулы выключены.
+            await self.app.mcp.save({"id": "local", "command": [sys.executable, "-c", "import sys; sys.exit(3)"]})
+            with self.assertRaises(HumanError):
+                await self.app.mcp.discover("local", self.context(actor="owner"))
+            panel = self.app.mcp.public()["servers"][0]
+            self.assertIsNone(panel["review"])
+            self.assertFalse(self.app.tools.enabled(alias))
+            # Исправили команду: обнаружение снова даёт одобряемый список, и тул возвращается после одобрения.
+            await self.app.mcp.save({"id": "local", "command": good})
+            await self.app.mcp.discover("local", self.context(actor="owner"))
+            panel = self.app.mcp.public()["servers"][0]
+            self.assertIsNotNone(panel["review"])
+            self.app.mcp.approve("local", panel["review"])
+            self.assertTrue(self.app.tools.enabled(alias))
+        finally:
+            await self.app.close()
+
+    @async_test
+    async def test_stale_observation_is_not_recorded_for_new_connection(self):
+        try:
+            review = await self.attach()
+            self.app.mcp.approve("local", review)
+            old = self.app.mcp.signature(self.app.mcp.get("local"))
+            await self.app.mcp.save({"id": "local", "command": self.app.mcp.get("local")["command"] + ["--новый"]})
+            # Список, полученный под старой конфигурацией, не записывается и не открывает одобрение новой.
+            self.assertFalse(self.app.mcp.observe("local", {"echo": {"name": "echo"}}, old))
+            panel = self.app.mcp.public()["servers"][0]
+            self.assertIsNone(panel["review"])
+            await self.app.mcp.discover("local", self.context(actor="owner"))
+            self.assertIsNotNone(self.app.mcp.public()["servers"][0]["review"])
+        finally:
+            await self.app.close()
+
+    @async_test
+    async def test_list_changed_notification_requires_discovery_not_empty_approval(self):
+        try:
+            review = await self.attach()
+            self.app.mcp.approve("local", review)
+            alias = tool_name("local", "echo")
+            signature = self.app.mcp.signature(self.app.mcp.get("local"))
+            self.app.mcp.subscriptions.notification("local", "notifications/tools/list_changed", {}, {"toolsListChanged": True}, signature)
+            panel = self.app.mcp.public()["servers"][0]
+            # Пустой список не должен становиться кнопкой «Одобрить»: сначала обнаружение, тул выключен.
+            self.assertIsNone(panel["review"])
+            self.assertFalse(self.app.tools.enabled(alias))
+            await self.app.mcp.discover("local", self.context(actor="owner"))
+            panel = self.app.mcp.public()["servers"][0]
+            self.assertIsNotNone(panel["review"])
+            self.app.mcp.approve("local", panel["review"])
+            self.assertTrue(self.app.tools.enabled(alias))
+        finally:
+            await self.app.close()
+
+    @async_test
     async def test_openclaw_import_preserves_source_and_disables_servers(self):
         import shutil
 

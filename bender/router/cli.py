@@ -226,6 +226,7 @@ async def run_claude(router, cand, messages: list[dict], tools, params: dict, re
         app = bridge.app
         sid = turn.session_id
         meta_key = f"cc:{p['id']}"
+        turn.state["cc_chars"] = 0  # объём результатов тулов этого запуска (считает мост MCP)
         sess = app.store.session(sid) or {}
         state = dict((sess.get("meta") or {}).get(meta_key) or {})
         images: list = []
@@ -319,8 +320,10 @@ async def run_claude(router, cand, messages: list[dict], tools, params: dict, re
         msg = (final or {}).get("result") or (final or {}).get("subtype") or err_text or f"код выхода {returncode}"
         raise ProviderError(_classify(f"{msg} {err_text}"), provider=pname, model=cand.model, message=str(msg)[:500], raw=err_text[-1500:],
                             partial={"text": "".join(text_parts), "actions": bool(calls)})
-    if stateful:  # запомнить сессию Claude Code и что уже отправлено
-        app.store.update_session(sid, meta={meta_key: {"session": final.get("session_id") or cc_session, "upto": last_id}})
+    if stateful:  # запомнить сессию Claude Code, что уже отправлено и сколько контекста она набрала (с результатами тулов)
+        answer = str(final.get("result") or "".join(text_parts))
+        grown = int(state.get("chars") or 0) + len(prompt) + int(turn.state.get("cc_chars") or 0) + len(answer)
+        app.store.update_session(sid, meta={meta_key: {"session": final.get("session_id") or cc_session, "upto": last_id, "chars": grown}})
     res.text = str(final.get("result") or "".join(text_parts)).strip()
     u = final.get("usage") or {}
     res.usage = Usage(input=int(u.get("input_tokens") or 0), output=int(u.get("output_tokens") or 0), cache_read=int(u.get("cache_read_input_tokens") or 0),

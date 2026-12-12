@@ -282,7 +282,8 @@ class Guard:
         grants = self._turn_grants.get(session_id or "", set())
         # После чужого текста кнопка «в этом разговоре» не держится для выноса к чужим — как «Всегда» хозяина (охота 19.11).
         from .policy import leaks
-        broad = not (a.tainted and leaks(a) and not (a.capability == "msg.send" and a.to_owner))
+        # Учёт заражения выключен хозяином — ход после чужого текста ведёт себя как обычный (настройка guard.taint).
+        broad = not (a.tainted and self.policy.get_settings().get("taint", True) and leaks(a) and not (a.capability == "msg.send" and a.to_owner))
         if (a.capability, a.target) in grants or (a.capability, "*") in grants or broad and self.session_granted(a.capability, session_id) or \
                 any(c == a.capability and t not in ("*", a.target) and fnmatch.fnmatch(a.target, t) and not _chained(a) for c, t in grants):
             if a.capability in ("exec", "mcp.connect", "skill.run") and self.app.settings.get("guard", "hardline", True) and hardline_hit(a.target if a.capability == "exec" else a.detail.get("command", "")):
